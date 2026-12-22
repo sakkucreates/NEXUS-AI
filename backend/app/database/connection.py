@@ -1,14 +1,27 @@
-
+import importlib.util
 import os
 from pathlib import Path
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
 
-# Use DATABASE_URL in production (e.g. PostgreSQL) or local SQLite file in backend/
+# Use DATABASE_URL in production (e.g. PostgreSQL) or SQLite (/tmp on Vercel, backend/nexus.db locally)
 BASE_DIR = Path(__file__).resolve().parents[2]
-DEFAULT_SQLITE_URL = f"sqlite:///{(BASE_DIR / 'nexus.db').as_posix()}"
+if os.getenv("VERCEL"):
+    DEFAULT_SQLITE_URL = "sqlite:////tmp/nexus.db"
+else:
+    DEFAULT_SQLITE_URL = f"sqlite:///{(BASE_DIR / 'nexus.db').as_posix()}"
+
 DATABASE_URL = os.getenv("DATABASE_URL") or DEFAULT_SQLITE_URL
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+
+if (
+    DATABASE_URL.startswith("postgresql://")
+    and importlib.util.find_spec("psycopg2") is None
+    and importlib.util.find_spec("psycopg") is not None
+):
+    DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg://", 1)
 
 connect_args = (
     {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}

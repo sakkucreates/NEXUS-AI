@@ -1,4 +1,5 @@
 
+from contextlib import asynccontextmanager
 import os
 
 from fastapi import FastAPI
@@ -8,12 +9,22 @@ from app.api.routes.auth import router as auth_router
 from app.api.routes.chat import router as chat_router
 from app.api.routes.projects import router as project_router
 from app.api.routes.settings import router as settings_router
+from app.database import models  # noqa: F401
+from app.database.connection import Base, engine
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    Base.metadata.create_all(bind=engine)
+    yield
+
 
 # Create FastAPI application
 app = FastAPI(
     title="NEXUS AI",
     description="Intelligent AI Workspace Backend",
-    version="1.0.0"
+    version="1.0.0",
+    lifespan=lifespan,
 )
 
 # CORS Configuration
@@ -27,6 +38,7 @@ allowed_origins = ["http://localhost:5173", "http://127.0.0.1:5173", *extra_orig
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
+    allow_origin_regex=r"^https://.*\.vercel\.app$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
