@@ -1,5 +1,6 @@
 import base64
 import json
+import logging
 import re
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
@@ -396,11 +397,19 @@ def _execute_chat_turn(
     except HTTPException:
         db.rollback()
         raise
-    except Exception:
+    except Exception as exc:
         db.rollback()
+        logging.exception("Chat processing failed")
+        err_msg = str(exc)
+        if "413" in err_msg or "too large" in err_msg.lower():
+            detail = "Uploaded image or message is too large for the AI model. Try a smaller file."
+        elif "429" in err_msg or "rate" in err_msg.lower():
+            detail = "AI rate limit reached briefly. Please try again in a few seconds."
+        else:
+            detail = "Something went wrong while processing the chat"
         raise HTTPException(
             status_code=500,
-            detail="Something went wrong while processing the chat",
+            detail=detail,
         )
 
 

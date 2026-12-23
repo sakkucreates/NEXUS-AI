@@ -728,3 +728,22 @@ def test_unified_continue_with_gmail_new_and_existing(raw_client: TestClient):
     assert back.json()["is_new_user"] is False
     h1_again = {"Authorization": f"Bearer {back.json()['access_token']}"}
     assert len(raw_client.get("/conversations", headers=h1_again).json()["conversations"]) == 1
+
+
+def test_large_rgba_screenshot_is_compressed_to_compact_jpeg():
+    import os
+    from PIL import Image
+    from app.services.attachments import MAX_IMAGE_BYTES, process_uploaded_file
+
+    img = Image.frombytes("RGBA", (1500, 1500), os.urandom(1500 * 1500 * 4))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    raw_png = buf.getvalue()
+    assert len(raw_png) > MAX_IMAGE_BYTES
+
+    processed = process_uploaded_file("linkedin-post.png", "image/png", raw_png)
+    assert processed.content_type == "image/jpeg"
+    assert processed.image_data_url is not None
+    # Base64 length is ~4/3 of binary bytes; verify decoded bytes fit MAX_IMAGE_BYTES
+    b64_part = processed.image_data_url.split(",", 1)[1]
+    assert len(b64_part) * 3 // 4 <= MAX_IMAGE_BYTES

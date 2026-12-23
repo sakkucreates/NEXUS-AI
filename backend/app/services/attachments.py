@@ -12,7 +12,8 @@ from pypdf import PdfReader
 MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB per file
 MAX_FILES_PER_MESSAGE = 5
 MAX_EXTRACTED_CHARS = 24_000
-MAX_IMAGE_DIMENSION = 1600
+MAX_IMAGE_DIMENSION = 1280
+MAX_IMAGE_BYTES = 900 * 1024  # Keep base64 well below Groq/Vercel payload limits
 MIN_IMAGE_DIMENSION = 32
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
@@ -57,35 +58,54 @@ def _truncate_text(text: str) -> str:
     )
 
 
+def _to_rgb(img: Image.Image) -> Image.Image:
+    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+        rgba = img.convert("RGBA")
+        background = Image.new("RGB", rgba.size, (255, 255, 255))
+        background.paste(rgba, mask=rgba.split()[3])
+        return background
+    return img.convert("RGB")
+
+
 def _process_image(filename: str, raw_bytes: bytes) -> ProcessedAttachment:
     try:
         with Image.open(io.BytesIO(raw_bytes)) as img:
             img = ImageOps.exif_transpose(img)
-            if img.mode not in ("RGB", "RGBA"):
-                img = img.convert("RGB")
+            rgb = _to_rgb(img)
 
-            width, height = img.size
+            width, height = rgb.size
             if width > MAX_IMAGE_DIMENSION or height > MAX_IMAGE_DIMENSION:
-                img.thumbnail((MAX_IMAGE_DIMENSION, MAX_IMAGE_DIMENSION), Image.Resampling.LANCZOS)
-                width, height = img.size
+                rgb.thumbnail(
+                    (MAX_IMAGE_DIMENSION, MAX_IMAGE_DIMENSION),
+                    Image.Resampling.LANCZOS,
+                )
+                width, height = rgb.size
 
             # Groq vision models require >= 32px in both dimensions
             if width < MIN_IMAGE_DIMENSION or height < MIN_IMAGE_DIMENSION:
                 target_w = max(width, MIN_IMAGE_DIMENSION)
                 target_h = max(height, MIN_IMAGE_DIMENSION)
                 padded = Image.new("RGB", (target_w, target_h), (255, 255, 255))
-                padded.paste(img.convert("RGB"), (0, 0))
-                img = padded
+                padded.paste(rgb, (0, 0))
+                rgb = padded
 
-            out = io.BytesIO()
-            if img.mode == "RGBA":
-                img.save(out, format="PNG", optimize=True)
-                mime = "image/png"
-            else:
-                img.convert("RGB").save(out, format="JPEG", quality=85, optimize=True)
-                mime = "image/jpeg"
+            # Encode as crisp, compact JPEG so large RGBA screenshots never trigger Groq 413
+            encoded = b""
+            for quality in (84, 72, 60):
+                out = io.BytesIO()
+                rgb.save(out, format="JPEG", quality=quality, optimize=True)
+                encoded = out.getvalue()
+                if len(encoded) <= MAX_IMAGE_BYTES:
+                    break
 
-            b64 = base64.b64encode(out.getvalue()).decode("ascii")
+            if len(encoded) > MAX_IMAGE_BYTES:
+                rgb.thumbnail((960, 960), Image.Resampling.LANCZOS)
+                out = io.BytesIO()
+                rgb.save(out, format="JPEG", quality=68, optimize=True)
+                encoded = out.getvalue()
+
+            mime = "image/jpeg"
+            b64 = base64.b64encode(encoded).decode("ascii")
             return ProcessedAttachment(
                 filename=filename,
                 content_type=mime,

@@ -191,6 +191,54 @@ export async function sendChatMessage(payload: {
   }
 }
 
+async function compressImageIfNeeded(file: File): Promise<File> {
+  if (!file.type.startsWith('image/') || file.size <= 800 * 1024) {
+    return file
+  }
+  return new Promise((resolve) => {
+    const img = new Image()
+    const objectUrl = URL.createObjectURL(file)
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl)
+      const maxDim = 1280
+      let { width, height } = img
+      if (width > maxDim || height > maxDim) {
+        const scale = Math.min(maxDim / width, maxDim / height)
+        width = Math.max(32, Math.round(width * scale))
+        height = Math.max(32, Math.round(height * scale))
+      }
+      const canvas = document.createElement('canvas')
+      canvas.width = width
+      canvas.height = height
+      const ctx = canvas.getContext('2d')
+      if (!ctx) {
+        resolve(file)
+        return
+      }
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(0, 0, width, height)
+      ctx.drawImage(img, 0, 0, width, height)
+      canvas.toBlob(
+        (blob) => {
+          if (!blob || blob.size >= file.size) {
+            resolve(file)
+            return
+          }
+          const jpgName = file.name.replace(/\.[^.]+$/, '') + '.jpg'
+          resolve(new File([blob], jpgName, { type: 'image/jpeg' }))
+        },
+        'image/jpeg',
+        0.82
+      )
+    }
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl)
+      resolve(file)
+    }
+    img.src = objectUrl
+  })
+}
+
 export async function sendChatWithFiles(payload: {
   message: string
   conversation_id: string | null
@@ -219,7 +267,8 @@ export async function sendChatWithFiles(payload: {
     formData.append('attachment_ids', JSON.stringify(payload.attachment_ids))
   }
   for (const file of payload.files) {
-    formData.append('files', file)
+    const prepared = await compressImageIfNeeded(file)
+    formData.append('files', prepared)
   }
 
   const response = await apiFetch('/chat/upload', {
