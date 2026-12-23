@@ -333,6 +333,7 @@ def test_chat_upload_image_uses_vision_llm_and_persists(client: TestClient):
     assert res.status_code == 200
     body = res.json()
     assert body["response"] == "Blue screenshot analyzed"
+    assert mock_llm.invoke.call_count == 0
     assert len(body["attachments"]) == 1
     assert body["attachments"][0]["file_kind"] == "image"
     assert body["attachments"][0]["image_data_url"].startswith("data:image/jpeg;base64,")
@@ -747,3 +748,24 @@ def test_large_rgba_screenshot_is_compressed_to_compact_jpeg():
     # Base64 length is ~4/3 of binary bytes; verify decoded bytes fit MAX_IMAGE_BYTES
     b64_part = processed.image_data_url.split(",", 1)[1]
     assert len(b64_part) * 3 // 4 <= MAX_IMAGE_BYTES
+
+
+def test_unhandled_error_preserves_cors_headers():
+    def broken_db():
+        raise RuntimeError("Simulated database outage")
+
+    app.dependency_overrides[get_db] = broken_db
+    try:
+        with TestClient(app, raise_server_exceptions=False) as err_client:
+            res = err_client.get(
+                "/conversations",
+                headers={
+                    "Authorization": "Bearer any-token",
+                    "Origin": "https://nexus-ai-sakku3.vercel.app",
+                },
+            )
+        assert res.status_code == 500
+        assert res.headers.get("access-control-allow-origin") == "https://nexus-ai-sakku3.vercel.app"
+        assert res.json()["detail"] == "Unexpected server error. Please try again."
+    finally:
+        app.dependency_overrides.clear()

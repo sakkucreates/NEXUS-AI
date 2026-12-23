@@ -68,6 +68,13 @@ async function parseError(response: Response): Promise<never> {
   } catch {
     // Ignore non-JSON error responses
   }
+  if (!detail) {
+    if (response.status === 413) {
+      detail = 'Uploaded file is too large. Please try a smaller image or document.'
+    } else if (response.status === 502 || response.status === 503 || response.status === 504) {
+      detail = 'The AI server took too long or is temporarily unavailable. Please try again.'
+    }
+  }
   throw new ApiError(response.status, detail)
 }
 
@@ -80,10 +87,18 @@ async function apiFetch(
   if (token) {
     headers.set('Authorization', `Bearer ${token}`)
   }
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    ...init,
-    headers,
-  })
+  let response: Response
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      ...init,
+      headers,
+    })
+  } catch {
+    throw new ApiError(
+      0,
+      'Could not reach the AI server (network or timeout error). Please try again.'
+    )
+  }
   if (!response.ok) {
     await parseError(response)
   }
@@ -192,7 +207,10 @@ export async function sendChatMessage(payload: {
 }
 
 async function compressImageIfNeeded(file: File): Promise<File> {
-  if (!file.type.startsWith('image/') || file.size <= 800 * 1024) {
+  const isImageByType = file.type.startsWith('image/')
+  const isImageByExt = /\.(png|jpe?g|webp|bmp)$/i.test(file.name)
+  const isGif = file.type === 'image/gif' || /\.gif$/i.test(file.name)
+  if ((!isImageByType && !isImageByExt) || isGif || file.size <= 600 * 1024) {
     return file
   }
   return new Promise((resolve) => {

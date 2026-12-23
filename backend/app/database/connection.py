@@ -23,14 +23,23 @@ if (
 ):
     DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg://", 1)
 
-connect_args = (
-    {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
-)
+is_sqlite = DATABASE_URL.startswith("sqlite")
+connect_args = {"check_same_thread": False} if is_sqlite else {}
+engine_kwargs = {"connect_args": connect_args}
+if not is_sqlite:
+    engine_kwargs.update(
+        {
+            "pool_pre_ping": True,
+            "pool_recycle": 180,
+            "pool_size": 5,
+            "max_overflow": 5,
+        }
+    )
 
 # Create database engine
 engine = create_engine(
     DATABASE_URL,
-    connect_args=connect_args,
+    **engine_kwargs,
 )
 
 # Create database sessions

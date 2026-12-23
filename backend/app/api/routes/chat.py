@@ -132,6 +132,31 @@ def _clone_library_attachments(
     return cloned
 
 
+def _derive_fast_title(
+    user_text: str,
+    reply_text: str,
+    attachments: list[ProcessedAttachment],
+) -> str:
+    """Build a concise conversation title immediately without an extra LLM call."""
+    generic_prompts = {"please analyze the attached file(s).", ""}
+    cleaned_user = " ".join(user_text.split()).strip()
+    if cleaned_user.lower() not in generic_prompts and len(cleaned_user.split()) >= 2:
+        words = [w.strip(".,!?:;\"'") for w in cleaned_user.split()[:6]]
+        candidate = " ".join(w for w in words if w)
+        if candidate:
+            return candidate
+
+    for line in reply_text.splitlines():
+        stripped = re.sub(r"^[#>*`\-\d.\s]+", "", line).replace("**", "").strip()
+        if stripped:
+            words = stripped.split()[:6]
+            return " ".join(words)
+
+    if attachments:
+        return attachments[0].filename[:48]
+    return "New Chat"
+
+
 def _execute_chat_turn(
     db: Session,
     current_user: User,
@@ -334,8 +359,12 @@ def _execute_chat_turn(
             if processed_attachments:
                 names = ", ".join(a.filename for a in processed_attachments)
                 title_source = f"{user_text} (files: {names})"
-            if not user_settings.auto_title:
-                conversation.title = " ".join(title_source.split()[:6])
+            if not user_settings.auto_title or has_raster_images:
+                # Skip extra sequential LLM round-trip on vision turns so new image chats
+                # finish well within serverless execution limits
+                conversation.title = _derive_fast_title(
+                    user_text, final_reply, processed_attachments
+                )
             else:
                 try:
                     title_prompt = f"""
@@ -358,7 +387,9 @@ def _execute_chat_turn(
                         raise ValueError("Empty title generated")
                     conversation.title = generated_title
                 except Exception:
-                    conversation.title = " ".join(title_source.split()[:6])
+                    conversation.title = _derive_fast_title(
+                        user_text, final_reply, processed_attachments
+                    )
 
         assistant_message = Message(
             conversation_id=conversation.id,
@@ -405,6 +436,8 @@ def _execute_chat_turn(
             detail = "Uploaded image or message is too large for the AI model. Try a smaller file."
         elif "429" in err_msg or "rate" in err_msg.lower():
             detail = "AI rate limit reached briefly. Please try again in a few seconds."
+        elif "timeout" in err_msg.lower() or "timed out" in err_msg.lower():
+            detail = "AI response timed out. Please try again."
         else:
             detail = "Something went wrong while processing the chat"
         raise HTTPException(
